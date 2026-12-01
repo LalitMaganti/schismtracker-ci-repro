@@ -1,0 +1,61 @@
+name: CI build waste repro (schismtracker osx.yml test jobs)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  UPSTREAM_SHA: 5c96862b2796f7ec950404412fa384a19f27859b
+jobs:
+  mac:
+    runs-on: macos-15
+    name: macos-15 ${{ matrix.variant }} ${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant: [before, after]
+        rep: [1, 2]
+    steps:
+    - name: Checkout upstream snapshot
+      run: |
+        git init -q . && git fetch -q --depth 1 https://github.com/schismtracker/schismtracker "$UPSTREAM_SHA"
+        git checkout -q FETCH_HEAD && git log --oneline -1
+    - run: sysctl -n hw.ncpu machdep.cpu.brand_string
+    - name: 'Install dependencies'
+      run: brew install autoconf automake utf8proc sdl2
+    - name: 'Change current Xcode version'
+      run: sudo xcode-select --switch /Applications/Xcode_16.4.app
+    - name: 'Build Schism (as osx.yml test job, --disable-threads)'
+      run: |
+        s=$(date +%s)
+        autoreconf -i
+        mkdir build
+        cd build
+        ../configure --enable-tests --disable-threads > configure.log
+        m=$(date +%s)
+        if [ "${{ matrix.variant }}" = after ]; then make -j$(sysctl -n hw.ncpu) > make.log; else make > make.log; fi
+        e=$(date +%s)
+        echo "${{ matrix.variant }} autoreconf+configure $((m-s))s make $((e-m))s step $((e-s))s $(sysctl -n machdep.cpu.brand_string) ncpu=$(sysctl -n hw.ncpu)" | tee -a $GITHUB_STEP_SUMMARY
+    - name: 'Run test suite'
+      run: |
+        cd build
+        export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix zstd)/lib:$(brew --prefix sdl2)/lib"
+        ./schismtrackertest | tail -5
+  linux-traced:
+    # buildprof records Linux builds only; this is a Linux analogue of the same configure + make.
+    runs-on: ubuntu-24.04
+    name: linux analogue ${{ matrix.variant }} traced
+    strategy:
+      matrix:
+        variant: [before, after]
+    steps:
+    - name: Checkout upstream snapshot
+      run: |
+        git init -q . && git fetch -q --depth 1 https://github.com/schismtracker/schismtracker "$UPSTREAM_SHA"
+        git checkout -q FETCH_HEAD
+    - run: sudo apt-get update -qq && sudo apt-get install -y autoconf automake libtool libsdl2-dev libutf8proc-dev
+    - run: autoreconf -i && mkdir build && cd build && ../configure --enable-tests --disable-threads > configure.log
+    - uses: LalitMaganti/buildprof@v0.3.0
+      with:
+        artifact-name: schism-linux-${{ matrix.variant }}
+        command: cd build && if [ "${{ matrix.variant }}" = after ]; then make -j$(nproc); else make; fi > make.log
